@@ -33,7 +33,7 @@ const InputImage = struct {
         }
     }
 
-    fn detectScreenContent(img: *const InputImage) ScreenContentClass {
+    fn detectScreenContent(img: *const InputImage, fast: bool) ScreenContentClass {
         const scc = ScreenContentClass;
         if (img.width < 1 or img.height < 1 or img.y == null)
             return scc.OUT_SC_PHOTO;
@@ -54,8 +54,10 @@ const InputImage = struct {
 
         var r: usize = 0;
         while (r + blk_h <= img.height) : (r += blk_h) {
+            if (fast and (r / blk_h) % 2 != 0) continue;
             var c: usize = 0;
             while (c + blk_w <= img.width) : (c += blk_w) {
+                if (fast and (c / blk_w) % 2 != 0) continue;
                 const src_stride: usize = img.y_stride;
                 var number_of_colors: usize = 0;
                 const src_block_ptr: [*]const u8 = img.y.?.ptr + r * img.y_stride + c;
@@ -86,7 +88,7 @@ const InputImage = struct {
 
         const tot_px_area: usize = img.width * img.height;
         const blk_area: usize = blk_w * blk_h;
-        const photo_penalty: usize = counts_photo / 24;
+        const photo_penalty: usize = counts_photo / 16;
 
         const score1_base: isize = @as(isize, @intCast(counts_1)) - @as(isize, @intCast(photo_penalty));
         const score2_base: isize = @as(isize, @intCast(counts_2)) - @as(isize, @intCast(photo_penalty));
@@ -245,12 +247,17 @@ pub fn main() !void {
     const args = try std.process.argsAlloc(allocator);
     defer std.process.argsFree(allocator, args);
 
-    if (args.len != 2) {
-        std.debug.print("Usage: sccdetect <input.pam>\n", .{});
-        return error.MissingInput;
+    var fast: bool = false;
+    var input_file: []const u8 = undefined;
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--fast")) {
+        fast = true;
+        input_file = args[2];
+    } else if (args.len == 2) {
+        input_file = args[1];
+    } else {
+        std.debug.print("Usage: sccdetect [--fast] <input.pam>\n", .{});
+        return error.InvalidArguments;
     }
-
-    const input_file: []const u8 = args[1];
 
     var pam: PAMImage = undefined;
     try pam.readPam(allocator, input_file);
@@ -267,6 +274,6 @@ pub fn main() !void {
 
     img.lumaFromRgb(&pam);
 
-    const result: ScreenContentClass = img.detectScreenContent();
+    const result: ScreenContentClass = img.detectScreenContent(fast);
     std.debug.print("{any}\n", .{result});
 }

@@ -2,18 +2,20 @@
 
 Determine if an the contents of an image are photographic or not.
 
-This is a re-implementation of Julio Barba's screen content detection algorithm used in the [SVT-AV1-PSY](https://github.com/psy-ex/svt-av1-psy) project. A reference implementation can be found [here](https://gist.github.com/juliobbv-p/eabe5b048f956db5329951eaa5724d53).
+This is a re-implementation of Julio Barba's screen content detection algorithm used in the [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1/-/merge_requests/2494) project. A reference implementation can be found [here](https://gist.github.com/juliobbv-p/eabe5b048f956db5329951eaa5724d53).
 
 This implementation is written in pure Zig, and decodes PAM images to compute screen content determination.
 
 ## Usage
 
 ```bash
-Usage: sccdetect <input.pam>
+Usage: sccdetect [--fast] <input.pam>
 ```
 The output will be a member of the `ScreenContentClass` enum, which is printed to the terminal when using this tool's CLI.
 
 Example inputs are provided in the `examples/` directory in this repository.
+
+Providing the `--fast` flag skips every other block to improve detection speed at a potential small accuracy penalty.
 
 ## Output
 
