@@ -1,7 +1,6 @@
 const std = @import("std");
-
-const p = @import("./pam_dec.zig");
-const PAMImage = p.PAMImage;
+const spng = @import("c");
+const imgio = @import("simpleimgio");
 
 const ScreenContentClass = enum {
     OUT_SC_PHOTO,
@@ -17,19 +16,23 @@ const InputImage = struct {
     y: ?[]u8 = null,
     y_stride: usize = 0,
 
-    fn lumaFromRgb(
+    fn lumaFromImage(
         img: *InputImage,
-        pam: *const PAMImage,
+        image: *const imgio.Image,
     ) void {
         var dst_idx: usize = 0;
         var src_idx: usize = 0;
         while (dst_idx < img.width * img.height) : (dst_idx += 1) {
-            const y: f64 =
-                @as(f64, @floatFromInt(pam.data.?[src_idx])) * 0.299 +
-                @as(f64, @floatFromInt(pam.data.?[src_idx + 1])) * 0.587 +
-                @as(f64, @floatFromInt(pam.data.?[src_idx + 2])) * 0.114;
-            img.y.?[dst_idx] = @intFromFloat(y);
-            src_idx += pam.depth;
+            if (image.depth >= 3) {
+                const y: f64 =
+                    @as(f64, @floatFromInt(image.data[src_idx])) * 0.299 +
+                    @as(f64, @floatFromInt(image.data[src_idx + 1])) * 0.587 +
+                    @as(f64, @floatFromInt(image.data[src_idx + 2])) * 0.114;
+                img.y.?[dst_idx] = @intFromFloat(y);
+            } else {
+                img.y.?[dst_idx] = image.data[src_idx];
+            }
+            src_idx += image.depth;
         }
     }
 
@@ -239,40 +242,105 @@ fn dilateBlock(
     }
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+fn hasExtension(path: []const u8, ext: []const u8) bool {
+    if (path.len < ext.len) return false;
+    return std.ascii.eqlIgnoreCase(path[path.len - ext.len ..], ext);
+}
 
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+fn loadPng(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !imgio.Image {
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+
+    const size = try file.length(io);
+    const input = try allocator.alloc(u8, size);
+    defer allocator.free(input);
+    _ = try file.readPositionalAll(io, input, 0);
+
+    const ctx = spng.spng_ctx_new(0) orelse return error.FailedCreatePngContext;
+    defer spng.spng_ctx_free(ctx);
+
+    if (spng.spng_set_png_buffer(ctx, input.ptr, input.len) != 0)
+        return error.InvalidPng;
+
+    var ihdr: spng.struct_spng_ihdr = undefined;
+    if (spng.spng_get_ihdr(ctx, &ihdr) != 0)
+        return error.InvalidPng;
+
+    var decoded_size: usize = 0;
+    if (spng.spng_decoded_image_size(ctx, spng.SPNG_FMT_RGBA8, &decoded_size) != 0)
+        return error.InvalidPng;
+
+    const data = try allocator.alloc(u8, decoded_size);
+    errdefer allocator.free(data);
+    if (spng.spng_decode_image(ctx, data.ptr, decoded_size, spng.SPNG_FMT_RGBA8, 0) != 0)
+        return error.InvalidPng;
+
+    return .{
+        .width = ihdr.width,
+        .height = ihdr.height,
+        .depth = 4,
+        .maxval = 255,
+        .kind = .rgba,
+        .data = data,
+    };
+}
+
+fn loadImage(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !imgio.Image {
+    if (hasExtension(path, ".png")) return loadPng(allocator, io, path);
+
+    var decoded = if (hasExtension(path, ".qoi"))
+        try imgio.decodeQoiFile(io, allocator, path)
+    else if (hasExtension(path, ".pbm") or
+        hasExtension(path, ".pgm") or
+        hasExtension(path, ".ppm") or
+        hasExtension(path, ".pnm") or
+        hasExtension(path, ".pam"))
+        try imgio.decodePnmFile(io, allocator, path)
+    else
+        return error.UnsupportedFileFormat;
+    defer decoded.deinit(allocator);
+
+    return decoded.to8BitOwned(allocator);
+}
+
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
+    const io = init.io;
+
+    var args = std.process.Args.iterate(init.minimal.args);
+    _ = args.next();
 
     var fast: bool = false;
     var input_file: []const u8 = undefined;
-    if (args.len == 3 and std.mem.eql(u8, args[1], "--fast")) {
-        fast = true;
-        input_file = args[2];
-    } else if (args.len == 2) {
-        input_file = args[1];
-    } else {
-        std.debug.print("Usage: sccdetect [--fast] <input.pam>\n", .{});
+    const first_arg = args.next() orelse {
+        std.debug.print("Usage: scc-detect [--fast] <input-image>\n", .{});
         return error.InvalidArguments;
+    };
+    if (std.mem.eql(u8, first_arg, "--fast")) {
+        fast = true;
+        input_file = args.next() orelse {
+            std.debug.print("Usage: scc-detect [--fast] <input-image>\n", .{});
+            return error.InvalidArguments;
+        };
+    } else {
+        input_file = first_arg;
     }
+    if (args.next() != null) return error.InvalidArguments;
 
-    var pam: PAMImage = undefined;
-    try pam.readPam(allocator, input_file);
-    defer allocator.free(pam.data.?);
+    var image = try loadImage(allocator, io, input_file);
+    defer image.deinit(allocator);
+    if (image.depth == 0) return error.InvalidImage;
 
     var img: InputImage = .{
-        .width = pam.width,
-        .height = pam.height,
-        .y_stride = pam.width,
+        .width = image.width,
+        .height = image.height,
+        .y_stride = image.width,
         .y = null,
     };
     img.y = try allocator.alloc(u8, img.width * img.height);
     defer allocator.free(img.y.?);
 
-    img.lumaFromRgb(&pam);
+    img.lumaFromImage(&image);
 
     const result: ScreenContentClass = img.detectScreenContent(fast);
     std.debug.print("{any}\n", .{result});
