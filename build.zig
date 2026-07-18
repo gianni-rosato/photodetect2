@@ -32,6 +32,7 @@ pub fn build(b: *std.Build) !void {
             .optimize = optimize,
             .link_libc = true,
         }),
+        .use_llvm = true,
     });
     exe.root_module.addImport("c", c_module);
     exe.root_module.addImport("simpleimgio", simpleimgio_dep.module("simpleimgio"));
